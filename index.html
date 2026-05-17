@@ -16,6 +16,43 @@
 </head>
 <body>
 
+<!-- Şifre Ekranı -->
+<div id="gate" style="display:none;position:fixed;inset:0;z-index:9999;background:#06060A;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:20px">
+  <div style="font-family:'Bebas Neue',sans-serif;font-size:2.8rem;letter-spacing:4px;color:#E63946">SeTaFlix</div>
+  <div style="color:#9A9A9A;font-size:0.85rem;font-family:'Karla',sans-serif;margin-bottom:8px">Erişim şifresi gerekli</div>
+  <input id="gate-inp" type="password" placeholder="Şifre" autocomplete="off"
+    style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);color:#F0ECE3;padding:12px 20px;border-radius:10px;font-size:1rem;font-family:'Karla',sans-serif;width:240px;text-align:center;outline:none"
+    onkeydown="if(event.key==='Enter')gateCheck()">
+  <button onclick="gateCheck()"
+    style="background:#E63946;color:#fff;border:none;padding:11px 32px;border-radius:10px;font-family:'Barlow Condensed',sans-serif;font-size:1rem;font-weight:700;letter-spacing:1px;cursor:pointer;width:240px">
+    GİRİŞ →
+  </button>
+  <div id="gate-err" style="color:#E63946;font-size:0.8rem;font-family:'Karla',sans-serif;min-height:18px"></div>
+</div>
+<script>
+(function(){
+  const _k='c2ZfZ2F0ZQ==';
+  const _h='Mjg1MzY4c3Q=';
+  if(localStorage.getItem(atob(_k))===_h){
+    document.getElementById('gate').style.display='none';
+  }
+  window.gateCheck=function(){
+    const v=document.getElementById('gate-inp').value;
+    if(btoa(v)===_h){
+      localStorage.setItem(atob(_k),_h);
+      document.getElementById('gate').style.display='none';
+    } else {
+      const e=document.getElementById('gate-err');
+      e.textContent='Yanlış şifre';
+      document.getElementById('gate-inp').value='';
+      setTimeout(()=>e.textContent='',2000);
+    }
+  };
+  const g=document.getElementById('gate');
+  if(localStorage.getItem(atob(_k))!==_h){g.style.display='flex';}
+})();
+</script>
+
 <div class="ambient-bg">
   <div class="orb orb-1"></div>
   <div class="orb orb-2"></div>
