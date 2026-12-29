@@ -117,6 +117,7 @@ function applySyncCmd(d){
     loadVideoUrl(d.url,d.type,false);
     showSyncBar((d.name||'Birisi')+' video yükledi');
   }
+  if(d.cmd==='yt')ytRemote(d);
   if(d.cmd==='play'&&vid){vid.play();showSyncBar('Oynatma sync edildi');}
   if(d.cmd==='pause'&&vid){vid.pause();showSyncBar('Durdurma sync edildi');}
   if(d.cmd==='seek'&&vid){
@@ -136,6 +137,7 @@ function applySyncCmd(d){
   }
 }
 function syncNow(){
+  if(_yt){ytSyncNow();return;}
   const vid=document.querySelector('#vcont video');
   if(vid){fbSync({cmd:'seek',t:vid.currentTime});toast('Sync gönderildi →');}
   else toast('Önce video yükle');
@@ -150,7 +152,8 @@ function showSyncBar(txt){
 
 // ── ODA KONTROL ──
 function leaveRoom(){
-  destroyHls();
+  destroyHls();ytStop();
+  if(S._offPresence){S._offPresence();S._offPresence=null;}
   if(typeof cleanupWebRTC==='function')cleanupWebRTC();
   if(S.fbReady&&S.db)S.db.ref('rooms/'+S.room+'/members/'+S.myId).remove();
   hide('room');show('lobby');

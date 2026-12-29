@@ -12,9 +12,12 @@ function initFB(cfg){
     if(firebase.apps.length)firebase.apps.forEach(a=>a.delete());
     firebase.initializeApp(cfg);
     S.db=firebase.database();S.fbReady=true;
+    S.db.ref('.info/serverTimeOffset').on('value',s=>{S.timeOffset=s.val()||0;});
     toast('Firebase bağlandı ✓');return true;
   }catch(e){toast('Firebase hatası: '+e.message);return false;}
 }
+// Cihaz saatleri farklı olabilir; konum hesabı sunucu saatiyle yapılır
+function serverNow(){return Date.now()+(S.timeOffset||0);}
 function saveFirebase(){
   const cfg={apiKey:v('fb-apikey'),authDomain:v('fb-authdomain'),databaseURL:v('fb-dburl'),projectId:v('fb-projectid')};
   if(!cfg.apiKey||!cfg.databaseURL){toast('API Key ve Database URL zorunlu!');return;}
@@ -35,8 +38,15 @@ window.addEventListener('load',()=>tryInitFB(10));
 // ── FIREBASE ROOM ──
 function fbJoin(){
   const ref=S.db.ref('rooms/'+S.room);
-  ref.child('members/'+S.myId).set({name:S.user,host:S.isHost,color:COLORS[Object.keys(S.members).length%COLORS.length],ts:Date.now()});
-  ref.child('members/'+S.myId).onDisconnect().remove();
+  // Bağlantı kopunca sunucu üyeyi siler; bu yüzden her (yeniden) bağlantıda tekrar kaydol
+  const me=ref.child('members/'+S.myId),conn=S.db.ref('.info/connected');
+  const info={name:S.user,host:S.isHost,color:COLORS[Object.keys(S.members).length%COLORS.length],ts:Date.now()};
+  const register=conn.on('value',snap=>{
+    if(snap.val()!==true)return;
+    me.onDisconnect().remove();
+    me.set(info);
+  });
+  S._offPresence=()=>conn.off('value',register);
 
   ref.child('members').on('value',snap=>{
     const d=snap.val()||{};
@@ -93,7 +103,7 @@ function fbJoin(){
     if(!d||!d.url)return;
     if(d.audioUrl)S._audioUrl=d.audioUrl;
     S._directLoad=!!d.direct;
-    S._pendingSeek={time:d.currentTime||0,playing:d.playing};
+    S._pendingSeek={time:d.currentTime||0,playing:d.playing,rate:d.rate,at:d.ts};
     loadVideoUrl(d.url,d.type||'url',false);
   });
 
@@ -127,7 +137,7 @@ function fbChat(text,sys=false){
 }
 function fbSync(cmd){
   if(!S.fbReady)return;
-  S.db.ref('rooms/'+S.room+'/sync').set({uid:S.myId,...cmd,ts:Date.now()});
+  S.db.ref('rooms/'+S.room+'/sync').set({uid:S.myId,...cmd,ts:serverNow()});
 }
 function fbReact(emoji){
   if(!S.fbReady)return;
@@ -135,5 +145,5 @@ function fbReact(emoji){
 }
 function fbSaveState(url,type,audioUrl,currentTime,playing,direct){
   if(!S.fbReady)return;
-  S.db.ref('rooms/'+S.room+'/state').set({url,type:type||'url',audioUrl:audioUrl||null,currentTime:currentTime||0,playing:!!playing,direct:!!direct,ts:Date.now()});
+  S.db.ref('rooms/'+S.room+'/state').set({url,type:type||'url',audioUrl:audioUrl||null,currentTime:currentTime||0,playing:!!playing,direct:!!direct,ts:serverNow()});
 }

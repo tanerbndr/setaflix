@@ -51,12 +51,13 @@ function isM3u8(url){return url.includes('.m3u8')||url.includes('m3u8')||url.inc
 
 function loadVideoUrl(raw,mode,broadcast){
   const cont=document.getElementById('vcont');
-  destroyHls();pReset();
+  destroyHls();ytStop();pReset();
 
   // YouTube
   if(mode==='youtube'||raw.includes('youtube.com')||raw.includes('youtu.be')){
     const vid=ytId(raw);if(!vid){toast('Geçerli YouTube linki gir');return;}
-    cont.innerHTML=`<iframe src="https://www.youtube-nocookie.com/embed/${vid}?autoplay=1&rel=0&modestbranding=1&origin=${encodeURIComponent(window.location.origin)}" allowfullscreen allow="autoplay; encrypted-media; picture-in-picture; fullscreen"></iframe>`;
+    const ps=S._pendingSeek;S._pendingSeek=null;
+    ytLoad(vid,ps?{playing:!!ps.playing,t:ps.time,rate:ps.rate||1,at:ps.at||serverNow()}:{playing:true,t:0,rate:1,at:serverNow()},broadcast);
     document.getElementById('player').style.display='none';
     if(broadcast){
       fbSync({cmd:'load',url:raw,type:'youtube',name:S.user});
