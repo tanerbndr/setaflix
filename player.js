@@ -240,6 +240,7 @@ function pBind(video){
   video.addEventListener('pause',icons);
   video.addEventListener('ratechange',()=>{
     if(S._audioEl)S._audioEl.playbackRate=video.playbackRate;
+    if(_yt&&_yt.nudge)return; // kısa süreli yetişme hızı düğmede görünmesin
     const i=SPEEDS.indexOf(video.playbackRate);if(i>=0)_spdIdx=i;
     document.getElementById('spd-btn').textContent=video.playbackRate+'×';
   });

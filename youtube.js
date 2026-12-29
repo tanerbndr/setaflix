@@ -72,6 +72,12 @@ function ytBroadcast(playing,t,rate){
   fbSync({cmd:'yt',playing,t,rate});
   if(S.fbReady)S.db.ref('rooms/'+S.room+'/state').update({playing,currentTime:t,rate,ts:_yt.target.at});
 }
+// Küçük kaymayı sarmadan, hızı kısa süre değiştirerek kapat: sarmak yavaş internette yeniden yükleme ve donma demek
+function ytNudge(dir){
+  const y=_yt,tr=y.target.rate||1;
+  y.dir=dir;y.nudge=dir?tr*(y.native?1+dir*.08:1+dir*.25):0;y.rateAt=Date.now();
+  y.p.setPlaybackRate(y.nudge||tr);
+}
 // Oynatıcıyı odanın hedefine getir
 function ytAlign(){
   const y=_yt;if(!y||!y.p)return;
@@ -79,7 +85,8 @@ function ytAlign(){
   y.settle=Date.now()+2000;y.lastFix=Date.now();
   const live=dur===Infinity;
   if(dur&&!live&&e>=dur-1)return;
-  if(y.p.getPlaybackRate()!==(y.target.rate||1))y.p.setPlaybackRate(y.target.rate||1);
+  y.nudge=0;
+  if(y.p.getPlaybackRate()!==(y.target.rate||1)){y.rateAt=Date.now();y.p.setPlaybackRate(y.target.rate||1);}
   if(!live&&Math.abs(y.p.getCurrentTime()-e)>1)y.p.seekTo(e,true);
   if(y.target.playing)y.p.playVideo();else y.p.pauseVideo();
 }
@@ -131,10 +138,26 @@ function ytTick(){
   const jumped=!live&&(cur<l.cur-1||cur>l.cur+(l.playing||playing?dt:0)+1.5);
   if(!playing&&dur&&cur>=dur-1)return;
 
-  if(playing!==y.target.playing||(jumped&&drift>1.5)||rate!==(y.target.rate||1)){
-    if(canControl())ytBroadcast(playing,cur,rate);
+  const tr=y.target.rate||1,rateSettled=now-(y.rateAt||0)>1500;
+  if(y.nudge&&rateSettled&&rate===tr){y.nudge=0;y.noNudge=true;}   // oynatıcı ara hızı desteklemiyor
+  const userRate=rateSettled&&rate!==(y.nudge||tr);
+  if(playing!==y.target.playing||(jumped&&drift>1.5)||userRate){
+    const r=userRate?rate:tr;
+    if(y.nudge)ytNudge(0);
+    if(canControl())ytBroadcast(playing,cur,r);
     else {toast('Host kontrolü aktif');ytAlign();}
-  } else if(st===1&&!live&&drift>YT_DRIFT&&now-y.lastFix>(drift>3?5000:10000))ytAlign();
+  } else if(st===3){
+    // Hızlanırken takıldı: internet yetişmiyor, zorlama
+    if(y.nudge){ytNudge(0);y.hold=now+20000;}
+  } else if(st===1&&!live){
+    const off=exp-cur;
+    if(drift<=YT_DRIFT&&now-y.lastFix>60000)y.gap=0;
+    if(drift>(y.noNudge?3:6)){
+      // Büyük fark: sar, ama her denemede arayı aç ki sürekli yeniden yüklemesin
+      if(now-y.lastFix>(y.gap||5000)){y.gap=Math.min((y.gap||5000)*2,120000);ytAlign();}
+    } else if(y.nudge){if(off*y.dir<.25)ytNudge(0);}
+    else if(drift>YT_DRIFT&&!y.noNudge&&now>(y.hold||0))ytNudge(off>0?1:-1);
+  }
 }
 
 function ytHint(txt){

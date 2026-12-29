@@ -52,7 +52,7 @@ async function startScreenShare() {
 
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30, max: 30 }, width: { max: 1280 }, height: { max: 720 } }, audio: true });
   } catch (e) {
     toast('Ekran erişimi reddedildi');
     return;
@@ -93,7 +93,16 @@ async function _hostOffer(w, id, stream) {
   _peers[id]?.close();
   const pc = _peers[id] = new RTCPeerConnection(ICE_CFG);
   const ref = w.child('peers/' + id).push();
-  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  stream.getTracks().forEach(t => {
+    const snd = pc.addTrack(t, stream);
+    if (t.kind !== 'video') return;
+    // Film için akıcılık öncelikli: internet yetmezse donmak yerine netlik düşsün
+    t.contentHint = 'motion';
+    const p = snd.getParameters();
+    p.degradationPreference = 'maintain-framerate';
+    if (p.encodings?.length) p.encodings[0].maxBitrate = 2500000;
+    snd.setParameters(p).catch(() => {});
+  });
   const early = [];
   let sent = false;
   pc.onicecandidate = e => {
@@ -335,7 +344,9 @@ function _appendVolControl(vid) {
 
 function _startBuffer(stream) {
   _recChunks = []; _recTimes = []; _recFirstChunk = null;
-  const mime = ['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']
+  // Geri sarma kaydı videoyu yeniden sıkıştırır; telefonda ve zayıf cihazda yayını dondurur
+  if (matchMedia('(pointer: coarse)').matches || (navigator.hardwareConcurrency || 4) < 4) return;
+  const mime = ['video/webm;codecs=vp8,opus','video/webm']
     .find(m => MediaRecorder.isTypeSupported(m));
   if (!mime) return;
   try {
@@ -365,7 +376,7 @@ function _stopBuffer() {
 // ── DVR KONTROL ──
 
 function rewindWebRTC(secs) {
-  if (_recChunks.length < 3) { toast('Henüz yeterli buffer yok (birkaç sn bekle)'); return; }
+  if (_recChunks.length < 3) { toast(_recorder ? 'Henüz yeterli buffer yok (birkaç sn bekle)' : 'Bu cihazda canlı yayın geri sarılamıyor'); return; }
   _isViewerLive = false;
 
   if (_rewindUrl) URL.revokeObjectURL(_rewindUrl);
