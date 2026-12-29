@@ -51,13 +51,15 @@ function isM3u8(url){return url.includes('.m3u8')||url.includes('m3u8')||url.inc
 
 function loadVideoUrl(raw,mode,broadcast){
   const cont=document.getElementById('vcont');
+  if(typeof _localStream!=='undefined'&&_localStream)stopScreenShare();
   destroyHls();ytStop();pReset();
+  const ps=S._pendingSeek;S._pendingSeek=null;
+  const target=ps?{playing:!!ps.playing,t:ps.time||0,rate:ps.rate||1,at:ps.at||serverNow()}:{playing:true,t:0,rate:1,at:serverNow()};
 
   // YouTube
   if(mode==='youtube'||raw.includes('youtube.com')||raw.includes('youtu.be')){
     const vid=ytId(raw);if(!vid){toast('Geçerli YouTube linki gir');return;}
-    const ps=S._pendingSeek;S._pendingSeek=null;
-    ytLoad(vid,ps?{playing:!!ps.playing,t:ps.time,rate:ps.rate||1,at:ps.at||serverNow()}:{playing:true,t:0,rate:1,at:serverNow()},broadcast);
+    ytLoad(vid,target,broadcast);
     document.getElementById('player').style.display='none';
     if(broadcast){
       fbSync({cmd:'load',url:raw,type:'youtube',name:S.user});
@@ -75,7 +77,7 @@ function loadVideoUrl(raw,mode,broadcast){
     S._audioUrl=null;
     cont.innerHTML=`<video id="hlsvid" playsinline style="background:#000;width:100%;height:100%"></video>`;
     const video=document.getElementById('hlsvid');
-    pBind(video);
+    pBind(video);ytAttach(video,target,broadcast);
     document.getElementById('player').style.display='';
     if(Hls.isSupported()){
       const hls=new Hls({maxBufferLength:30,maxMaxBufferLength:60,enableWorker:true,lowLatencyMode:false});
@@ -138,7 +140,7 @@ function loadVideoUrl(raw,mode,broadcast){
 
   // mp4
   cont.innerHTML=`<video id="hlsvid" src="${esc(raw)}" playsinline style="background:#000;width:100%;height:100%" onerror="this.outerHTML='<div class=vph style=height:100%;padding:2rem><div class=vph-icon>✕</div><p>Video yüklenemedi</p></div>'"></video>`;
-  const v2=document.getElementById('hlsvid');pBind(v2);
+  const v2=document.getElementById('hlsvid');pBind(v2);ytAttach(v2,target,broadcast);
   document.getElementById('player').style.display='';
   v2.play().catch(()=>{});
   if(broadcast){
@@ -229,41 +231,18 @@ function pBind(video){
   function raf(){pUpdateTime(video);_raf=requestAnimationFrame(raf);}
   _raf=requestAnimationFrame(raf);
 
-  let _seekSendTimer=null;
-  video.addEventListener('play',()=>{
-    document.getElementById('ico-play').style.display='none';
-    document.getElementById('ico-pause').style.display='';
-    pShow();
-    fbSync({cmd:'play'});
-    if(S.fbReady)S.db.ref('rooms/'+S.room+'/state').update({playing:true,currentTime:video.currentTime,ts:Date.now()});
+  // Yayınlama youtube.js'teki ortak senkron döngüsünde; burada yalnızca düğmeler güncellenir
+  const icons=()=>{
+    document.getElementById('ico-play').style.display=video.paused?'':'none';
+    document.getElementById('ico-pause').style.display=video.paused?'none':'';
+  };
+  video.addEventListener('play',()=>{icons();pShow();});
+  video.addEventListener('pause',icons);
+  video.addEventListener('ratechange',()=>{
+    if(S._audioEl)S._audioEl.playbackRate=video.playbackRate;
+    const i=SPEEDS.indexOf(video.playbackRate);if(i>=0)_spdIdx=i;
+    document.getElementById('spd-btn').textContent=video.playbackRate+'×';
   });
-  video.addEventListener('pause',()=>{
-    document.getElementById('ico-play').style.display='';
-    document.getElementById('ico-pause').style.display='none';
-    fbSync({cmd:'pause'});
-    if(S.fbReady)S.db.ref('rooms/'+S.room+'/state').update({playing:false,currentTime:video.currentTime,ts:Date.now()});
-  });
-  video.addEventListener('seeked',()=>{
-    if(S.fbReady&&S.isHost)S.db.ref('rooms/'+S.room+'/state').update({currentTime:video.currentTime,ts:Date.now()});
-    clearTimeout(_seekSendTimer);
-    _seekSendTimer=setTimeout(()=>{fbSync({cmd:'seek',t:video.currentTime});},500);
-  });
-
-  if(S._pendingSeek){
-    const ps=S._pendingSeek;S._pendingSeek=null;
-    const doSeek=()=>{
-      if(ps.time>2)video.currentTime=ps.time;
-      if(ps.playing)video.play().catch(()=>{});else video.pause();
-      showSyncBar('Mevcut konuma atlandı: '+fmt(ps.time));
-    };
-    if(video.readyState>=2)doSeek();else video.addEventListener('canplay',doSeek,{once:true});
-  }
-
-  setInterval(()=>{
-    if(S.isHost&&S.fbReady&&video&&!video.paused&&video.currentTime>0){
-      S.db.ref('rooms/'+S.room+'/state').update({currentTime:video.currentTime,playing:!video.paused,ts:Date.now()});
-    }
-  },30000);
 }
 
 function pShow(){
@@ -282,6 +261,7 @@ function pUpdateTime(video){
   document.getElementById('time-txt').textContent=fmt(video.currentTime)+' / '+fmt(video.duration);
 }
 function pProgSeek(e,video,pw){
+  ytUser();
   const go=x=>{const r=pw.getBoundingClientRect();video.currentTime=Math.max(0,Math.min(1,(x-r.left)/r.width))*video.duration;};
   go(e.clientX);
   const mm=ev=>go(ev.clientX);
@@ -289,6 +269,7 @@ function pProgSeek(e,video,pw){
   document.addEventListener('mousemove',mm);document.addEventListener('mouseup',mu);
 }
 function pProgSeekTouch(e,video,pw){
+  ytUser();
   e.preventDefault();
   const go=t=>{const r=pw.getBoundingClientRect();video.currentTime=Math.max(0,Math.min(1,(t.clientX-r.left)/r.width))*video.duration;};
   go(e.touches[0]);
@@ -307,7 +288,7 @@ function pPlay(){
     clearTimeout(cf._t);
     cf._t=setTimeout(()=>{cf.classList.replace('show','fade');setTimeout(()=>{cf.className='cf-icon';},350);},600);
   }
-  pShow();
+  pShow();ytUser();
   if(v.paused){
     if(S.hls){
       const lvl=S.hls.levels&&S.hls.levels[S.hls.currentLevel];
@@ -324,6 +305,7 @@ function pPlay(){
 function pSeek(s){
   if(!canControl()){toast('Host kontrolü aktif');return;}
   const v=document.querySelector('#vcont video');if(!v)return;
+  ytUser();
   v.currentTime=Math.max(0,Math.min(v.duration||0,v.currentTime+s));
 }
 function pDoubleTap(side,cnt){
@@ -359,10 +341,7 @@ function pSpeed(){
   if(!canControl()){toast('Host kontrolü aktif');return;}
   _spdIdx=(_spdIdx+1)%SPEEDS.length;
   const spd=SPEEDS[_spdIdx];
-  const v=document.querySelector('#vcont video');if(v)v.playbackRate=spd;
-  if(S._audioEl)S._audioEl.playbackRate=spd;
-  document.getElementById('spd-btn').textContent=spd+'×';
-  fbSync({cmd:'speed',spd});
+  const v=document.querySelector('#vcont video');if(v){ytUser();v.playbackRate=spd;}
 }
 function pFullscreen(){
   const vw=document.getElementById('vwrap');

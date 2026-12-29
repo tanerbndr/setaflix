@@ -9,7 +9,11 @@ const ICE_CFG = {
   ]
 };
 
-let _pc = null;
+let _peers = {};      // yayıncı: izleyici id → RTCPeerConnection
+let _pc = null;       // izleyici bağlantısı
+let _viewing = false;
+let _wOffs = [];
+let _retries = 0;
 let _localStream = null;
 let _liveStream = null;
 let _wRef = null;
@@ -24,64 +28,101 @@ let _isViewerLive = true;
 
 // ── HOST ──
 
+function toggleScreenShare() {
+  if (_localStream) stopScreenShare(); else startScreenShare();
+}
+
+function _wOn(q, ev, fn) { q.on(ev, fn); _wOffs.push(() => q.off(ev, fn)); }
+function _wOff() { _wOffs.forEach(f => f()); _wOffs = []; }
+
+// Karşı tarafın adayları, uzak açıklama ayarlanana kadar bekletilir
+function _iceFrom(q, pc) {
+  const wait = [];
+  _wOn(q, 'child_added', s => {
+    const c = s.val();
+    if (pc.remoteDescription) pc.addIceCandidate(c).catch(() => {}); else wait.push(c);
+  });
+  return () => wait.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {}));
+}
+
 async function startScreenShare() {
   if (!S.isHost) { toast('Sadece oda sahibi ekran paylaşabilir'); return; }
   if (!S.fbReady) { toast('Firebase bağlı değil'); return; }
+  if (!navigator.mediaDevices?.getDisplayMedia) { toast('Bu cihaz ekran paylaşımını desteklemiyor — bilgisayardan dene'); return; }
 
+  let stream;
   try {
-    _localStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 30 },
-      audio: true
-    });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
   } catch (e) {
     toast('Ekran erişimi reddedildi');
     return;
   }
+  if (!S.room) { stream.getTracks().forEach(t => t.stop()); return; }
+  _localStream = stream;
 
-  destroyHls();
+  destroyHls(); ytStop();
   // Eski video explicit durdur (çift ses önlemi)
   const _ov = document.querySelector('#vcont video');
   if (_ov) { _ov.pause(); _ov.srcObject = null; _ov.src = ''; }
   _wRef = S.db.ref('rooms/' + S.room + '/webrtc');
-  await _wRef.remove();
+  const w = _wRef;
+  S.db.ref('rooms/' + S.room + '/state').remove(); // sonradan girende eski video açılmasın
+  await w.remove();
+  if (_localStream !== stream) return;
 
-  _pc = new RTCPeerConnection(ICE_CFG);
-  _localStream.getTracks().forEach(t => _pc.addTrack(t, _localStream));
-
-  _pc.onicecandidate = e => {
-    if (e.candidate) _wRef.child('ice_host').push(e.candidate.toJSON());
-  };
-
-  const offer = await _pc.createOffer();
-  await _pc.setLocalDescription(offer);
-  await _wRef.child('offer').set({ sdp: offer.sdp, type: offer.type });
-  await _wRef.child('active').set({ hostId: S.myId, hostName: S.user, ts: Date.now() });
-
-  _wRef.child('answer').on('value', async snap => {
-    const d = snap.val();
-    if (!d || !_pc || _pc.remoteDescription) return;
-    await _pc.setRemoteDescription(new RTCSessionDescription(d));
+  // Her izleyiciye ayrı bağlantı
+  _wOn(w.child('viewers'), 'child_added', s => _hostOffer(w, s.key, stream));
+  _wOn(w.child('viewers'), 'child_removed', s => { _peers[s.key]?.close(); delete _peers[s.key]; });
+  // Yayıncı sekmeyi kapatırsa izleyiciler donuk ekranda kalmasın
+  _wOn(S.db.ref('.info/connected'), 'value', s => {
+    if (s.val() !== true) return;
+    w.child('active').onDisconnect().remove();
+    w.child('active').set({ hostId: S.myId, hostName: S.user, ts: Date.now() });
   });
 
-  _wRef.child('ice_viewer').on('child_added', snap => {
-    const d = snap.val();
-    if (d && _pc) _pc.addIceCandidate(new RTCIceCandidate(d)).catch(() => {});
-  });
+  stream.getVideoTracks()[0].onended = () => { if (_localStream === stream) stopScreenShare(); };
 
-  _localStream.getVideoTracks()[0].onended = () => stopScreenShare();
-
-  _showWebRTCLocal(_localStream);
+  _showWebRTCLocal(stream);
   const btn = document.getElementById('btn-webrtc-share');
   btn.textContent = '⏹ Paylaşımı Durdur';
   btn.classList.add('active');
   toast('Ekran paylaşımı başladı');
 }
 
-async function stopScreenShare() {
-  if (!S.isHost) { toast('Sadece oda sahibi paylaşımı durdurabilir'); return; }
-  if (_localStream) { _localStream.getTracks().forEach(t => t.stop()); _localStream = null; }
-  if (_pc) { _pc.close(); _pc = null; }
-  if (_wRef) { _wRef.remove(); _wRef = null; }
+async function _hostOffer(w, id, stream) {
+  _peers[id]?.close();
+  const pc = _peers[id] = new RTCPeerConnection(ICE_CFG);
+  const ref = w.child('peers/' + id).push();
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  const early = [];
+  let sent = false;
+  pc.onicecandidate = e => {
+    if (!e.candidate) return;
+    if (sent) ref.child('ice_host').push(e.candidate.toJSON()); else early.push(e.candidate.toJSON());
+  };
+  const flush = _iceFrom(ref.child('ice_viewer'), pc);
+  _wOn(ref.child('answer'), 'value', async s => {
+    if (!s.val() || pc.signalingState !== 'have-local-offer') return;
+    try { await pc.setRemoteDescription(s.val()); flush(); } catch (e) {}
+  });
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    ref.child('offer').set({ sdp: offer.sdp, type: offer.type });
+    sent = true;
+    early.forEach(c => ref.child('ice_host').push(c));
+  } catch (e) {}
+}
+
+function stopScreenShare() {
+  if (!_localStream) return;
+  const stream = _localStream;
+  _localStream = null;
+  stream.getTracks().forEach(t => t.stop());
+  _wOff();
+  Object.values(_peers).forEach(p => p.close());
+  _peers = {};
+  if (_wRef) { _wRef.child('active').onDisconnect().cancel(); _wRef.remove(); _wRef = null; }
   _hideWebRTC();
   const btn = document.getElementById('btn-webrtc-share');
   if (btn) { btn.textContent = '📺 Ekran Paylaşımı Başlat'; btn.classList.remove('active'); }
@@ -90,42 +131,57 @@ async function stopScreenShare() {
 
 // ── VIEWER ──
 
-async function _viewerJoinWebRTC(hostName) {
-  if (_pc) return;
-  _wRef = S.db.ref('rooms/' + S.room + '/webrtc');
-  _pc = new RTCPeerConnection(ICE_CFG);
-
-  _pc.ontrack = e => _showWebRTCRemote(e.streams[0], hostName);
-
-  _pc.onicecandidate = e => {
-    if (e.candidate) _wRef.child('ice_viewer').push(e.candidate.toJSON());
-  };
-
-  _pc.onconnectionstatechange = () => {
-    if (_pc && (_pc.connectionState === 'disconnected' || _pc.connectionState === 'failed')) {
-      _hideWebRTC();
-    }
-  };
-
-  _wRef.child('offer').once('value', async snap => {
-    const d = snap.val();
-    if (!d || !_pc) return;
-    await _pc.setRemoteDescription(new RTCSessionDescription(d));
-    const answer = await _pc.createAnswer();
-    await _pc.setLocalDescription(answer);
-    await _wRef.child('answer').set({ sdp: answer.sdp, type: answer.type });
+function _viewerJoinWebRTC(hostName) {
+  if (_viewing) return;
+  _viewing = true; _retries = 0;
+  destroyHls(); ytStop();
+  const w = _wRef = S.db.ref('rooms/' + S.room + '/webrtc');
+  const me = w.child('viewers/' + S.myId), mine = w.child('peers/' + S.myId);
+  mine.remove();
+  _wOn(mine, 'child_added', s => {
+    const ref = s.ref;
+    const fn = async o => {
+      if (!o.val()) return;
+      ref.child('offer').off('value', fn);
+      _viewerAnswer(ref, o.val(), hostName, me);
+    };
+    _wOn(ref.child('offer'), 'value', fn);
   });
-
-  _wRef.child('ice_host').on('child_added', snap => {
-    const d = snap.val();
-    if (d && _pc) _pc.addIceCandidate(new RTCIceCandidate(d)).catch(() => {});
+  _wOn(S.db.ref('.info/connected'), 'value', s => {
+    if (s.val() !== true) return;
+    me.onDisconnect().remove();
+    me.set(Date.now());
   });
 }
 
+async function _viewerAnswer(ref, offer, hostName, me) {
+  if (_pc) _pc.close();
+  const pc = _pc = new RTCPeerConnection(ICE_CFG);
+  pc.ontrack = e => { if (_pc === pc && _liveStream !== e.streams[0]) _showWebRTCRemote(e.streams[0], hostName); };
+  pc.onicecandidate = e => { if (e.candidate) ref.child('ice_viewer').push(e.candidate.toJSON()); };
+  pc.onconnectionstatechange = () => {
+    if (_pc !== pc) return;
+    if (pc.connectionState === 'connected') _retries = 0;
+    if (pc.connectionState !== 'failed') return;
+    if (_retries++ < 3) { toast('Yayın koptu, yeniden bağlanıyor...'); me.remove(); me.set(Date.now()); }
+    else toast('Yayına bağlanılamadı — farklı bir internet ağı dene');
+  };
+  const flush = _iceFrom(ref.child('ice_host'), pc);
+  try {
+    await pc.setRemoteDescription(offer);
+    flush();
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    ref.child('answer').set({ sdp: answer.sdp, type: answer.type });
+  } catch (e) {}
+}
+
 function _viewerLeaveWebRTC() {
-  _stopBuffer();
+  if (!_viewing) return; // yayın izlenmiyorsa ekrandaki videoya dokunma
+  _viewing = false;
+  _wOff();
   if (_pc) { _pc.close(); _pc = null; }
-  if (_wRef) { _wRef.off(); _wRef = null; }
+  if (_wRef) { _wRef.child('viewers/' + S.myId).remove(); _wRef = null; }
   _hideWebRTC();
 }
 
@@ -153,7 +209,7 @@ function _showWebRTCLocal(stream) {
   vid.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000';
   vcont.appendChild(vid);
   document.getElementById('player').style.display = '';
-  _setBottomBars(false);
+  _setBottomBars(true); // durdur düğmesi burada
   _lockPlayerForHost();
   _showWebRTCBadge(null, true);
 }
@@ -191,6 +247,7 @@ function _hideWebRTC() {
   document.getElementById('player').style.display = '';
   _setBottomBars(true);
   _hideWebRTCBadge();
+  document.getElementById('webrtc-unmute')?.remove();
   const glb = document.getElementById('webrtc-golive');
   if (glb) glb.remove();
   pReset();
@@ -251,9 +308,10 @@ function _unlockPlayer() {
   vw.removeEventListener('mousemove', pShow);
   vw.removeEventListener('touchstart', pTouchShow);
   document.getElementById('btn-pp').style.display = '';
-  document.getElementById('btn-pp').onclick = null;
+  document.getElementById('btn-pp').onclick = pPlay;
   document.getElementById('btn-back10').style.display = '';
   document.getElementById('btn-fwd10').style.display = '';
+  document.getElementById('btn-fwd10').onclick = () => pSeek(10);
   document.getElementById('spd-btn').style.display = '';
   document.getElementById('time-txt').textContent = '0:00 / 0:00';
   document.getElementById('btn-back10').onclick = () => pSeek(-10);

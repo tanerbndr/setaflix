@@ -16,7 +16,7 @@ function addMsgEl(name,text,own=false,sys=false,color=''){
     el.innerHTML=`<span class="mtxt">${esc(text)}</span>`;
   } else {
     el.className='msg'+(own?' own':'');
-    const c=color||(own?memberColor(S.myId):'#a78bfa');
+    const c=/^#[0-9a-f]{6}$/i.test(color)?color:(own?memberColor(S.myId):'#a78bfa');
     el.innerHTML=`<span class="mauth" style="color:${c}">${esc(name)}</span><span class="mtxt">${esc(text)}</span>`;
   }
   msgs.appendChild(el);
@@ -44,7 +44,8 @@ function floatReact(emoji){
 // ── MEMBERS ──
 function addMember(id,name,isHost,color){
   if(!color)color=COLORS[Object.keys(S.members).length%COLORS.length];
-  S.members[id]={name,isHost,color};
+  if(!/^#[0-9a-f]{6}$/i.test(color))color=COLORS[0];
+  S.members[id]={name:String(name||'Misafir'),isHost,color};
 }
 function memberColor(id){return S.members[id]?.color||'#a78bfa';}
 function renderMembers(){
@@ -52,10 +53,10 @@ function renderMembers(){
   list.innerHTML='';
   document.getElementById('vcnt-txt').textContent=Object.keys(S.members).length+' kişi';
   Object.entries(S.members).forEach(([id,m])=>{
-    const ini=m.name.slice(0,2).toUpperCase();
+    const ini=esc(m.name.slice(0,2).toUpperCase());
     const isMe=id===S.myId;
     const permBtn=S.isHost&&!m.isHost&&!isMe
-      ? `<button class="mperm${S.allowedIds[id]?' on':''}" onclick="toggleMemberPerm('${id}','${esc(m.name)}')">${S.allowedIds[id]?'✓ İzinli':'İzin ver'}</button>`
+      ? `<button class="mperm${S.allowedIds[id]?' on':''}" data-id="${esc(id)}" onclick="toggleMemberPerm(this.dataset.id)">${S.allowedIds[id]?'✓ İzinli':'İzin ver'}</button>`
       : '';
     list.innerHTML+=`<div class="mi"><div class="av" style="background:${m.color}22;color:${m.color};border:1px solid ${m.color}44">${ini}</div><div><div class="mname">${esc(m.name)}</div><div class="mrole">${m.isHost?'Oda sahibi':'İzleyici'}</div></div><div class="oonline"></div>${m.isHost?'<span class="hbadge">HOST</span>':permBtn}</div>`;
   });

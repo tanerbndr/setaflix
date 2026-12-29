@@ -36,59 +36,51 @@ function tryInitFB(n){
 window.addEventListener('load',()=>tryInitFB(10));
 
 // ── FIREBASE ROOM ──
+function fbLeave(){(S._offs||[]).forEach(f=>f());S._offs=[];}
 function fbJoin(){
+  fbLeave();
   const ref=S.db.ref('rooms/'+S.room);
+  const on=(q,ev,fn)=>{q.on(ev,fn);S._offs.push(()=>q.off(ev,fn));};
   // Bağlantı kopunca sunucu üyeyi siler; bu yüzden her (yeniden) bağlantıda tekrar kaydol
   const me=ref.child('members/'+S.myId),conn=S.db.ref('.info/connected');
   const info={name:S.user,host:S.isHost,color:COLORS[Object.keys(S.members).length%COLORS.length],ts:Date.now()};
-  const register=conn.on('value',snap=>{
+  on(conn,'value',snap=>{
     if(snap.val()!==true)return;
     me.onDisconnect().remove();
     me.set(info);
   });
-  S._offPresence=()=>conn.off('value',register);
 
-  ref.child('members').on('value',snap=>{
+  on(ref.child('members'),'value',snap=>{
     const d=snap.val()||{};
-    const prevCount=Object.keys(S.members).length;
     S.members={};
     Object.entries(d).forEach(([id,m])=>addMember(id,m.name,m.host,m.color));
     renderMembers();
     document.getElementById('vcnt-txt').textContent=Object.keys(S.members).length+' kişi';
-    const newCount=Object.keys(S.members).length;
-    if(S.isHost&&newCount>prevCount&&prevCount>0){
-      const vid=document.querySelector('#vcont video');
-      if(vid&&vid.src){
-        setTimeout(()=>{
-          const newName=Object.values(d).slice(-1)[0]?.name||'Biri';
-          toast(newName+' odaya katıldı — sync gönderiliyor...');
-          fbSync({cmd:'seek',t:vid.currentTime});
-        },2000);
-      }
-    }
   });
 
-  ref.child('chat').limitToLast(50).on('child_added',snap=>{
+  on(ref.child('chat').limitToLast(50),'child_added',snap=>{
     const d=snap.val();
     if(d.uid===S.myId)return;
     addMsgEl(d.name,d.text,false,d.sys,d.color);
   });
-  ref.child('sync').on('value',snap=>{
+  on(ref.child('sync'),'value',snap=>{
     const d=snap.val();
     if(!d||d.uid===S.myId)return;
     applySyncCmd(d);
   });
-  ref.child('react').limitToLast(10).on('child_added',snap=>{
+  const joinedAt=serverNow();
+  on(ref.child('react').limitToLast(10),'child_added',snap=>{
     const d=snap.val();
+    if(d.ts<joinedAt-10000)return; // eski tepkiler girişte topluca uçuşmasın
     if(d.uid===S.myId)return;
     floatReact(d.emoji);
   });
 
-  ref.child('webrtc/active').on('value',snap=>{
+  on(ref.child('webrtc/active'),'value',snap=>{
     if(typeof onWebRTCActive==='function')onWebRTCActive(snap.val());
   });
 
-  ref.child('hostctrl').on('value',snap=>{
+  on(ref.child('hostctrl'),'value',snap=>{
     const d=snap.val();
     if(!d)return;
     S.hostCtrlLocked=d.locked||false;
@@ -96,7 +88,9 @@ function fbJoin(){
     updateCtrlLock();
   });
 
+  const room=S.room;
   ref.child('state').once('value',snap=>{
+    if(S.room!==room)return;
     S._stateLoaded=true;
     if(S._hasAutoload)return;
     const d=snap.val();
@@ -107,28 +101,13 @@ function fbJoin(){
     loadVideoUrl(d.url,d.type||'url',false);
   });
 
-  S.db.ref('.info/connected').on('value',snap=>{
+  on(conn,'value',snap=>{
+    clearTimeout(S._reconnectTimer);
     if(snap.val()===true){
-      if(S._reconnectTimer){
-        clearTimeout(S._reconnectTimer);
-        S._reconnectTimer=null;
-        const vid=document.querySelector('#vcont video');
-        if(vid&&vid.src){
-          ref.child('state').once('value',st=>{
-            const d=st.val();
-            if(d&&d.currentTime){
-              vid.currentTime=d.currentTime;
-              if(d.playing)vid.play().catch(()=>{});
-              showSyncBar('Yeniden bağlandı — konum güncellendi');
-              toast('Bağlantı yenilendi ✓');
-            }
-          });
-        }
-      }
-    } else {
-      S._reconnectTimer=setTimeout(()=>{toast('Bağlantı kesildi, yeniden bağlanıyor...');},2000);
-    }
+      if(S._wasOffline){S._wasOffline=false;ytAlign();toast('Bağlantı yenilendi ✓');}
+    } else S._reconnectTimer=setTimeout(()=>{S._wasOffline=true;toast('Bağlantı kesildi, yeniden bağlanıyor...');},2000);
   });
+  S._offs.push(()=>clearTimeout(S._reconnectTimer));
 }
 
 function fbChat(text,sys=false){

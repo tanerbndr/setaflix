@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#06060A">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath fill='%23E63946' d='M2 1v8l7-4z'/%3E%3C/svg%3E">
 <title>SeTaFlix</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -37,8 +38,9 @@
     document.getElementById('gate').style.display='none';
   }
   window.gateCheck=function(){
-    const v=document.getElementById('gate-inp').value;
-    if(btoa(v)===_h){
+    // Telefon klavyesinin eklediği boşluk ve büyük harf sorun olmasın
+    const v=document.getElementById('gate-inp').value.trim().toLowerCase();
+    if(v===atob(_h)){
       localStorage.setItem(atob(_k),_h);
       document.getElementById('gate').style.display='none';
     } else {
@@ -217,7 +219,7 @@
           <button class="bsm" onclick="loadVideo()">Yükle</button>
         </div>
         <div id="p-webrtc" class="wrtc-panel" style="display:none">
-          <button id="btn-webrtc-share" class="btn-webrtc" onclick="startScreenShare()">📺 Ekran Paylaşımı Başlat</button>
+          <button id="btn-webrtc-share" class="btn-webrtc" onclick="toggleScreenShare()">📺 Ekran Paylaşımı Başlat</button>
           <p class="wrtc-hint">Tarayıcı sekmesi, pencere veya tüm ekranı paylaşabilirsin</p>
         </div>
         <button class="bsm ol" onclick="syncNow()">⟳ Sync</button>

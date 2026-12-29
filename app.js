@@ -12,7 +12,6 @@ const S={
 const SPEEDS=[0.5,0.75,1,1.25,1.5,2];
 let _spdIdx=2;
 const COLORS=['#6c47ff','#a78bfa','#38bdf8','#22d3a0','#fbbf24','#f87171','#fb923c','#e879f9'];
-let _seekDebounce=null;
 
 // ── AUTOLOAD ──
 function checkAutoload(){
@@ -35,6 +34,19 @@ function checkAutoload(){
 }
 window.addEventListener('load',checkAutoload);
 
+// Davet linki: ?oda=KOD — kodu doldurur, kişi yalnızca adını yazar
+window.addEventListener('load',()=>{
+  const code=new URLSearchParams(location.search).get('oda');
+  if(!code)return;
+  history.replaceState({},'',location.pathname);
+  ltab('join');
+  document.getElementById('rc').value=code.trim().toUpperCase().slice(0,8);
+  document.getElementById('jn').value=localStorage.getItem('sf_last_name')||'';
+});
+
+// Oda sahibi sayfayı yenileyip dönünce yetkisini korusun
+function myRooms(){try{return JSON.parse(localStorage.getItem('sf_my_rooms'))||[];}catch(e){return [];}}
+
 // ── LOBBY ──
 function ltab(t){
   document.querySelectorAll('.tab').forEach((b,i)=>b.classList.toggle('on',(i===0&&t==='create')||(i===1&&t==='join')));
@@ -44,17 +56,29 @@ function ltab(t){
 function createRoom(){
   const name=v('cn')||'Misafir';
   S.user=name;S.room=genCode();S.isHost=true;
+  localStorage.setItem('sf_my_rooms',JSON.stringify([S.room,...myRooms()].slice(0,20)));
   enterRoom();
   if(S.fbReady)fbJoin();
   sysmsg('Oda oluşturuldu: '+S.room);
   sysmsg(name+' odaya katıldı.');
   toast('Oda hazır! Kodu paylaş: '+S.room);
 }
-function joinRoom(){
+let _joining=false;
+async function joinRoom(){
+  if(_joining)return;
   const name=v('jn')||'Misafir';
   const code=v('rc').toUpperCase();
   if(!code){toast('Oda kodu gir!');return;}
-  S.user=name;S.room=code;S.isHost=false;
+  if(!S.fbReady){toast('Bağlantı kuruluyor, birkaç saniye sonra tekrar dene');return;}
+  _joining=true;
+  try{
+    const r=S.db.ref('rooms/'+code.replace(/[.#$\[\]\/]/g,'_'));
+    const has=Promise.all([r.child('members').once('value'),r.child('chat').limitToLast(1).once('value')]).then(a=>a.some(s=>s.exists()));
+    const found=await Promise.race([has,new Promise((_,no)=>setTimeout(no,10000))]);
+    if(!found){toast('Bu kodla oda yok — kodu kontrol et (0 ile O karışabilir)');return;}
+  }catch(e){toast('Odaya ulaşılamadı — internetini kontrol et');return;}
+  finally{_joining=false;}
+  S.user=name;S.room=code;S.isHost=myRooms().includes(code);
   enterRoom();
   if(S.fbReady)fbJoin();
   sysmsg(name+' odaya katıldı.');
@@ -81,8 +105,9 @@ function toggleHostControl(){
   updateCtrlLock();
   toast(S.hostCtrlLocked?'Kontrol kilitlendi — sadece sen yönetiyorsun':'Kontrol serbest bırakıldı');
 }
-function toggleMemberPerm(memberId,memberName){
-  if(!S.isHost)return;
+function toggleMemberPerm(memberId){
+  if(!S.isHost||!S.members[memberId])return;
+  const memberName=S.members[memberId].name;
   if(S.allowedIds[memberId])delete S.allowedIds[memberId];
   else S.allowedIds[memberId]=true;
   if(S.fbReady)S.db.ref('rooms/'+S.room+'/hostctrl').set({locked:S.hostCtrlLocked,allowed:S.allowedIds});
@@ -108,38 +133,24 @@ function updateCtrlLock(){
 
 // ── SYNC ──
 function applySyncCmd(d){
-  const vid=document.querySelector('#vcont video');
   if(d.cmd==='load'){
     if(!S._stateLoaded)return;
     if(d.audioUrl)S._audioUrl=d.audioUrl;
     if(d.subtitleUrl)S._subtitleUrl=d.subtitleUrl;
     S._directLoad=!!d.direct;
+    S._pendingSeek={time:0,playing:true,at:d.ts};
     loadVideoUrl(d.url,d.type,false);
     showSyncBar((d.name||'Birisi')+' video yükledi');
   }
   if(d.cmd==='yt')ytRemote(d);
-  if(d.cmd==='play'&&vid){vid.play();showSyncBar('Oynatma sync edildi');}
-  if(d.cmd==='pause'&&vid){vid.pause();showSyncBar('Durdurma sync edildi');}
-  if(d.cmd==='seek'&&vid){
-    clearTimeout(_seekDebounce);
-    _seekDebounce=setTimeout(()=>{vid.currentTime=d.t;showSyncBar('Konum sync edildi → '+fmt(d.t));},300);
-  }
   if(d.cmd==='subtitle'&&d.url){
     document.getElementById('suburl').value=d.url;
     setTimeout(()=>loadSubtitle(false),100);
     showSyncBar((d.name||'Birisi')+' altyazı ekledi');
   }
-  if(d.cmd==='speed'&&vid){
-    vid.playbackRate=d.spd;
-    if(S._audioEl)S._audioEl.playbackRate=d.spd;
-    document.getElementById('spd-btn').textContent=d.spd+'×';
-    showSyncBar('Hız: '+d.spd+'×');
-  }
 }
 function syncNow(){
-  if(_yt){ytSyncNow();return;}
-  const vid=document.querySelector('#vcont video');
-  if(vid){fbSync({cmd:'seek',t:vid.currentTime});toast('Sync gönderildi →');}
+  if(_yt)ytSyncNow();
   else toast('Önce video yükle');
 }
 function showSyncBar(txt){
@@ -153,9 +164,9 @@ function showSyncBar(txt){
 // ── ODA KONTROL ──
 function leaveRoom(){
   destroyHls();ytStop();
-  if(S._offPresence){S._offPresence();S._offPresence=null;}
   if(typeof cleanupWebRTC==='function')cleanupWebRTC();
   if(S.fbReady&&S.db)S.db.ref('rooms/'+S.room+'/members/'+S.myId).remove();
+  fbLeave();S.room='';
   hide('room');show('lobby');
   document.getElementById('vcont').innerHTML='<div class="vph" id="vph"><div class="vph-icon">▶</div><p>Video bekleniyor</p><small>Aşağıdan YouTube, m3u8 veya direkt URL ekle</small></div>';
   document.getElementById('msgs').innerHTML='';
@@ -164,7 +175,7 @@ function leaveRoom(){
   document.getElementById('sidebar').classList.remove('mob-open');
   document.getElementById('btn-hostctrl').style.display='none';
 }
-function copyCode(){navigator.clipboard?.writeText(S.room).catch(()=>{});toast('Oda kodu kopyalandı: '+S.room+' 📋');}
+function copyCode(){navigator.clipboard?.writeText(location.origin+'/?oda='+S.room).catch(()=>{});toast('Davet linki kopyalandı 📋 Kod: '+S.room);}
 function swtab(t){
   document.getElementById('st-chat').classList.toggle('on',t==='chat');
   document.getElementById('st-mem').classList.toggle('on',t==='members');
@@ -187,8 +198,9 @@ function ytId(url){
 function v(id){return document.getElementById(id).value.trim();}
 function show(id){document.getElementById(id).classList.add('on');}
 function hide(id){document.getElementById(id).classList.remove('on');}
-function genCode(){return Math.random().toString(36).substr(2,6).toUpperCase();}
-function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+// Birbirine karışan 0/O ve 1/I/L kullanılmaz
+function genCode(){const a='ABCDEFGHJKMNPQRSTUVWXYZ23456789';return Array.from(crypto.getRandomValues(new Uint32Array(6)),n=>a[n%a.length]).join('');}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function fmt(s){if(isNaN(s)||!s)return'0:00';const m=Math.floor(s/60),sc=Math.floor(s%60);return m+':'+(sc<10?'0':'')+sc;}
 let _tt;
 function toast(msg){
@@ -227,7 +239,8 @@ function wakeProxy(){
 window.addEventListener('load',wakeProxy);
 
 document.addEventListener('keydown',e=>{
-  if(e.key==='Enter'){
+  // Yalnızca lobi kutuları: şifre ekranında Enter arkada oda açmasın
+  if(e.key==='Enter'&&e.target.matches('#lobby-card input')){
     const lob=document.getElementById('lobby');
     if(lob.classList.contains('on')){
       const cr=document.getElementById('p-create');

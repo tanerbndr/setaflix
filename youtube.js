@@ -1,8 +1,8 @@
-// ── YOUTUBE SENKRON ──
+// ── VİDEO SENKRON (YouTube, mp4, m3u8) ──
 // Odanın ortak hedefi (_yt.target) tutulur; her istemci yarım saniyede bir kendini onunla karşılaştırır.
 // Kullanıcı oynatır/durdurur/sararsa hedef değişir ve yayınlanır; takılma veya reklam yüzünden
 // geri kalan istemci ise kimseyi etkilemeden kendisi hedefe yetişir.
-const YT_DRIFT=2.5;
+const YT_DRIFT=1.2;
 let _yt=null,_ytApi=null;
 
 function ytApi(){
@@ -40,6 +40,25 @@ function ytLoad(vid,target,origin){
     });
   }).catch(()=>toast('YouTube yüklenemedi — internetini veya reklam engelleyiciyi kontrol et'));
 }
+// mp4/m3u8: <video> öğesini YouTube oynatıcısıyla aynı arayüze sar, aynı senkron döngüsünü kullan
+function ytAttach(video,target,origin){
+  ytStop();
+  const p={
+    getPlayerState:()=>video.ended?0:video.readyState<2||(!video.paused&&video.readyState<3)?3:video.paused?2:1,
+    getCurrentTime:()=>video.currentTime,getDuration:()=>video.duration,
+    getPlaybackRate:()=>video.playbackRate,setPlaybackRate:r=>{video.playbackRate=r;},
+    seekTo:t=>{video.currentTime=t;},
+    playVideo:()=>video.play().catch(()=>{}),pauseVideo:()=>video.pause(),
+    mute:()=>{video.muted=true;},isMuted:()=>video.muted,
+    unMute:()=>{if(S._hasExtAudio)S._audioEl.play().catch(()=>{});else video.muted=false;},
+    setVolume:()=>pVol(document.getElementById('vol-sl').value),
+    getIframe:()=>video,destroy:()=>{}
+  };
+  _yt={p,native:true,target,origin,started:false,settle:0,lastFix:0,last:null,born:Date.now(),mutedTry:false,hinted:false};
+  _yt.timer=setInterval(ytTick,500);
+}
+// Kullanıcı kendi düğmelerimize bastı: bekleme süresini atla
+function ytUser(){if(_yt)_yt.settle=0;}
 function ytStop(){
   if(!_yt)return;
   const y=_yt;_yt=null;
@@ -58,9 +77,10 @@ function ytAlign(){
   const y=_yt;if(!y||!y.p)return;
   const e=ytExpected(y.target),dur=y.p.getDuration()||0;
   y.settle=Date.now()+2000;y.lastFix=Date.now();
-  if(dur&&e>=dur-1)return;
+  const live=dur===Infinity;
+  if(dur&&!live&&e>=dur-1)return;
   if(y.p.getPlaybackRate()!==(y.target.rate||1))y.p.setPlaybackRate(y.target.rate||1);
-  if(Math.abs(y.p.getCurrentTime()-e)>1)y.p.seekTo(e,true);
+  if(!live&&Math.abs(y.p.getCurrentTime()-e)>1)y.p.seekTo(e,true);
   if(y.target.playing)y.p.playVideo();else y.p.pauseVideo();
 }
 function ytRemote(d){
@@ -86,6 +106,7 @@ function ytTick(){
   const rate=y.p.getPlaybackRate()||1,playing=st===1||(st===3&&y.started&&y.target.playing); // sararken tampon dolar, oynuyor say
 
   if(!y.started){
+    if(st===3)y.born=now;                             // hâlâ yükleniyor, engellenmiş sayma
     if(playing){
       y.started=true;ytHint(y.mutedTry?'🔇 Sesi Aç':null);
       if(y.origin){y.origin=false;ytBroadcast(true,cur,rate);}
@@ -94,7 +115,7 @@ function ytTick(){
       // Tarayıcı sesli otomatik oynatmayı engelledi: önce sessiz dene, olmazsa dokunmasını iste
       if(!y.mutedTry&&now-y.born>4000){y.mutedTry=true;y.p.mute();y.p.playVideo();}
       else if(y.mutedTry&&!y.hinted&&now-y.born>9000){y.hinted=true;ytHint('▶ Başlatmak için dokun');}
-    } else if(!y.target.playing&&(st===2||st===5))y.started=true;
+    } else if(!y.target.playing&&(st===2||st===5)){y.started=true;if(st===2)ytAlign();}
     y.last={cur,now,playing};return;
   }
 
@@ -103,17 +124,17 @@ function ytTick(){
   if(document.hidden&&!playing)return;                // telefon arka planda durdurdu, odayı durdurma
   if(!playing&&y.target.playing&&now-(y.unmutedAt||0)<5000){
     // Safari gibi tarayıcılar sesi dışarıdan açınca videoyu durdurur: odayı durdurma, sessiz devam et
-    y.unmutedAt=0;y.p.mute();ytAlign();toast('Sesi videonun üzerindeki hoparlörden aç');return;
+    y.unmutedAt=0;y.p.mute();ytAlign();toast(y.native?'Tarayıcı sesi engelledi — hoparlör düğmesine dokun':'Sesi videonun üzerindeki hoparlörden aç');return;
   }
   const exp=ytExpected(y.target),drift=Math.abs(cur-exp),dt=(now-l.now)/1000*rate;
-  const jumped=cur<l.cur-1||cur>l.cur+(l.playing||playing?dt:0)+1.5;
-  const dur=y.p.getDuration()||0;
+  const dur=y.p.getDuration()||0,live=dur===Infinity;
+  const jumped=!live&&(cur<l.cur-1||cur>l.cur+(l.playing||playing?dt:0)+1.5);
   if(!playing&&dur&&cur>=dur-1)return;
 
   if(playing!==y.target.playing||(jumped&&drift>1.5)||rate!==(y.target.rate||1)){
     if(canControl())ytBroadcast(playing,cur,rate);
     else {toast('Host kontrolü aktif');ytAlign();}
-  } else if(st===1&&drift>YT_DRIFT&&now-y.lastFix>5000)ytAlign();
+  } else if(st===1&&!live&&drift>YT_DRIFT&&now-y.lastFix>(drift>3?5000:10000))ytAlign();
 }
 
 function ytHint(txt){
